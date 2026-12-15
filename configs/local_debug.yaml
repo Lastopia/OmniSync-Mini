@@ -1,0 +1,34 @@
+# 本地 RTX 3070 Ti (8GB) 调试与烟雾测试配置
+# 目标：0 消耗 Colab 额度，在本地快速验证架构、梯度流、Loss 计算与显存占用
+
+experiment_name: "local_debug_smoke"
+seed: 42
+
+model:
+  llm_name: "Qwen/Qwen2.5-0.5B-Instruct"
+  vision_encoder_name: "google/siglip-base-patch16-224"
+  audio_encoder_name: "openai/whisper-tiny"
+  connector_type: "mlp"            # 可选: mlp | perceiver | gated_fusion
+  use_time_interleave: true        # 是否启用帧级音视频时间交错
+  use_tmrope: true                 # 是否启用轻量级 3D/TMRoPE 时间位置编码
+  freeze_vision: true
+  freeze_audio: true
+  freeze_llm: true                 # Stage 1 对齐阶段先冻结 LLM，仅训练 Connector
+
+loss:
+  use_contrastive: true            # 是否启用 InfoNCE + AR 双目标联合对齐
+  contrastive_weight: 0.1
+  temperature: 0.07
+
+training:
+  precision: "bf16"                # 3070 Ti (Ampere) 原生支持 bf16
+  batch_size: 1
+  grad_accum_steps: 4
+  learning_rate: 1.0e-3
+  max_steps: 20
+  gradient_checkpointing: true
+  max_grad_norm: 1.0
+  loss_spike_threshold: 3.0        # Loss 突增超过滑动均值 3 倍时触发熔断跳过
+  log_interval: 2
+  save_interval: 10
+  output_dir: "./outputs/local_debug"

@@ -1,0 +1,46 @@
+# Google Colab Tesla T4 (16GB) 升级版消融实验配置
+# 核心升级：batch_size=4 启用真正的 Batch 内负样本对称 InfoNCE 对比学习，max_steps=200
+
+experiment_name: "colab_t4_upgrade_bs4"
+seed: 42
+
+model:
+  llm_name: "Qwen/Qwen2.5-0.5B-Instruct"
+  vision_encoder_name: "google/siglip-base-patch16-224"
+  audio_encoder_name: "openai/whisper-tiny"
+  connector_type: "gated_fusion"
+  perceiver_num_latents: 32
+  audio_num_latents: 16
+  use_time_interleave: true
+  use_tmrope: true
+  freeze_vision: true
+  freeze_audio: true
+  freeze_llm: true
+
+loss:
+  use_contrastive: true
+  contrastive_weight: 0.3          # 加大对称 InfoNCE 权重，强化跨模态检索与隐空间区分度
+  temperature: 0.07
+
+data:
+  sampling_strategy: "dynamic_temperature"
+  init_modality_weights:
+    image_text: 0.35
+    audio_text: 0.30
+    av_text: 0.35
+  fps: 1.0
+  max_video_seconds: 8
+
+training:
+  precision: "bf16"                # T4 上 OmniTrainer 自动安全降级为 fp16
+  batch_size: 4                    # 启用 4x4 真实 Batch 内负样本 InfoNCE
+  grad_accum_steps: 2              # 等效 Global Batch Size = 8
+  learning_rate: 8.0e-4
+  warmup_ratio: 0.05
+  max_steps: 200
+  gradient_checkpointing: true
+  max_grad_norm: 1.0
+  loss_spike_threshold: 3.0
+  log_interval: 10
+  save_interval: 100
+  output_dir: "/content/drive/MyDrive/OmniSync-Mini/checkpoints/exp1_ours_bs4"

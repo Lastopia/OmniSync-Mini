@@ -1,0 +1,17 @@
+# Core ML (已预装在本地 research 环境中，Colab 亦自带)
+# torch>=2.4.0
+# torchvision
+# torchaudio
+# transformers>=4.45.0
+
+# 多模态与张量操作核心依赖
+einops>=0.8.0
+av>=13.0.0
+accelerate>=1.0.0
+
+# 实验追踪与可视化分析
+tensorboard>=2.17.0
+# wandb>=0.18.0  # 可选：Colab 远程监控推荐开启
+
+# 交互 Demo（阶段六使用）
+# gradio>=5.0.0

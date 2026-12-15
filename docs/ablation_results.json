@@ -1,0 +1,60 @@
+{
+  "dataset": "Flickr8k (350) + AudioCaps (250) + AVQA (300) = 900 real samples (720 train / 180 val)",
+  "hardware": "Google Colab Tesla T4 (16GB VRAM, High-RAM)",
+  "backbone": "Qwen2.5-0.5B-Instruct + SigLIP-Base-224 + Whisper-Tiny (100 steps, grad_accum=2)",
+  "exp1_ours": {
+    "name": "Ours (GatedFusion + Interleave + TMRoPE + DynSample + InfoNCE)",
+    "skipped_spikes": 0,
+    "overall_loss": 2.6384,
+    "overall_ppl": 13.99,
+    "by_modality": {
+      "image_text": {"loss": 3.4728, "ppl": 32.23, "num_batches": 70},
+      "audio_text": {"loss": 4.1187, "ppl": 61.48, "num_batches": 50},
+      "av_text": {"loss": 0.4312, "ppl": 1.54, "num_batches": 60}
+    },
+    "alignment": {
+      "linear_cka": 0.3038,
+      "modality_gap_l2": 0.2847,
+      "paired_cosine_sim": 0.9585,
+      "v2a_recall_at_1": 0.0167,
+      "a2v_recall_at_1": 0.0167
+    }
+  },
+  "exp2_baseline": {
+    "name": "Baseline (MLP + Concat + StaticSample + NoInfoNCE)",
+    "skipped_spikes": 7,
+    "overall_loss": 3.1560,
+    "overall_ppl": 23.48,
+    "by_modality": {
+      "image_text": {"loss": 3.4739, "ppl": 32.26, "num_batches": 70},
+      "audio_text": {"loss": 5.1327, "ppl": 169.47, "num_batches": 50},
+      "av_text": {"loss": 1.1380, "ppl": 3.12, "num_batches": 60}
+    },
+    "alignment": {
+      "linear_cka": 0.0797,
+      "modality_gap_l2": 1.4044,
+      "paired_cosine_sim": -0.0093,
+      "v2a_recall_at_1": 0.0,
+      "a2v_recall_at_1": 0.0167
+    }
+  },
+  "exp1_ours_bs4": {
+    "name": "Ours-v2 (BS=4 Real-InfoNCE + GatedFusion + Interleave + TMRoPE + DynSample, 200 steps)",
+    "skipped_spikes": 0,
+    "overall_loss": 2.0943,
+    "overall_ppl": 8.12,
+    "by_modality": {
+      "image_text": {"loss": 2.7324, "ppl": 15.37, "num_batches": 18},
+      "audio_text": {"loss": 3.4574, "ppl": 31.73, "num_batches": 13},
+      "av_text": {"loss": 0.1472, "ppl": 1.16, "num_batches": 15}
+    },
+    "alignment": {
+      "linear_cka": 0.1297,
+      "modality_gap_l2": 1.9996,
+      "paired_cosine_sim": -0.9994,
+      "v2a_recall_at_1": 0.0333,
+      "a2v_recall_at_1": 0.0167,
+      "note": "Observed classic small-batch (BS=4, fixed tau=0.07) InfoNCE antipodal collapse (nce=ln(4)=1.386)"
+    }
+  }
+}

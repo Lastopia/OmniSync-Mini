@@ -1,0 +1,45 @@
+# Google Colab (L4 24GB / A100 40GB+) Stage 1 多模态对齐预训练配置
+
+experiment_name: "colab_stage1_align"
+seed: 42
+
+model:
+  llm_name: "Qwen/Qwen2.5-1.5B-Instruct"
+  vision_encoder_name: "google/siglip-so400m-patch14-384"
+  audio_encoder_name: "openai/whisper-small"
+  connector_type: "perceiver"      # 消融对比: mlp vs perceiver vs gated_fusion
+  perceiver_num_latents: 32        # 将每帧视觉/每段音频压缩到固定 Token 数
+  use_time_interleave: true
+  use_tmrope: true
+  freeze_vision: true
+  freeze_audio: true
+  freeze_llm: true
+
+loss:
+  use_contrastive: true
+  contrastive_weight: 0.1
+  temperature: 0.07
+
+data:
+  sampling_strategy: "dynamic_temperature"  # 消融对比: static vs dynamic_temperature
+  init_modality_weights:
+    image_text: 0.45
+    audio_text: 0.25
+    av_text: 0.30
+  fps: 1.0                         # 视频每秒抽 1 帧，与每秒音频切片严格对齐
+  max_video_seconds: 16
+
+training:
+  precision: "bf16"
+  batch_size: 4
+  grad_accum_steps: 8              # 等效 Global Batch Size = 32
+  learning_rate: 5.0e-4
+  warmup_ratio: 0.05
+  max_steps: 2000
+  gradient_checkpointing: true
+  max_grad_norm: 1.0
+  loss_spike_threshold: 3.0
+  log_interval: 10
+  save_interval: 200
+  resume_from_checkpoint: "auto"   # 自动从 Google Drive 断点续训
+  output_dir: "/content/drive/MyDrive/OmniSync-Mini/checkpoints/stage1"

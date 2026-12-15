@@ -1,0 +1,25 @@
+# Python & IDE
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+.vscode/
+.idea/
+
+# Data, Checkpoints & Logs
+data_cache/
+checkpoints/
+outputs/
+logs/
+runs/
+wandb/
+*.pt
+*.pth
+*.safetensors
+*.bin
+
+# Media
+*.mp4
+*.wav
+*.mp3
+*.flac
