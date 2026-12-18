@@ -144,6 +144,7 @@ class OmniSyncModel(nn.Module):
         self,
         vision_feats: Optional[torch.Tensor] = None,
         audio_feats: Optional[torch.Tensor] = None,
+        valid_seconds: Optional[torch.Tensor] = None,
     ) -> Dict[str, Optional[torch.Tensor]]:
         """Step 3: 逐时间片送入 Connector 投影、压缩与跨模态融合。
 
@@ -196,9 +197,24 @@ class OmniSyncModel(nn.Module):
         v_tokens = v_tok_flat.reshape(bsz, num_t, v_tok_flat.shape[1], self.llm_dim) if v_tok_flat is not None else None
         a_tokens = a_tok_flat.reshape(bsz, num_t, a_tok_flat.shape[1], self.llm_dim) if a_tok_flat is not None else None
 
-        # 对所有时间片的对比表征求均值并再做 L2 归一化，得到样本级对比向量 [B, contrastive_dim]
-        v_embed = F.normalize(v_emb_flat.reshape(bsz, num_t, -1).mean(dim=1), dim=-1) if v_emb_flat is not None else None
-        a_embed = F.normalize(a_emb_flat.reshape(bsz, num_t, -1).mean(dim=1), dim=-1) if a_emb_flat is not None else None
+        # 仅在每条样本真实有效秒数内做掩码均值池化，排除补零灰帧与尾部静音对对比表征的污染
+        if valid_seconds is not None and num_t is not None:
+            t_range = torch.arange(num_t, device=valid_seconds.device).unsqueeze(0)  # [1, T]
+            sec_mask = (t_range < valid_seconds.unsqueeze(1)).unsqueeze(-1)  # [B, T, 1]
+            denom = sec_mask.sum(dim=1).clamp(min=1)  # [B, 1]
+            v_embed = (
+                F.normalize((v_emb_flat.reshape(bsz, num_t, -1) * sec_mask.to(v_emb_flat.dtype)).sum(dim=1) / denom.to(v_emb_flat.dtype), dim=-1)
+                if v_emb_flat is not None
+                else None
+            )
+            a_embed = (
+                F.normalize((a_emb_flat.reshape(bsz, num_t, -1) * sec_mask.to(a_emb_flat.dtype)).sum(dim=1) / denom.to(a_emb_flat.dtype), dim=-1)
+                if a_emb_flat is not None
+                else None
+            )
+        else:
+            v_embed = F.normalize(v_emb_flat.reshape(bsz, num_t, -1).mean(dim=1), dim=-1) if v_emb_flat is not None else None
+            a_embed = F.normalize(a_emb_flat.reshape(bsz, num_t, -1).mean(dim=1), dim=-1) if a_emb_flat is not None else None
 
         return {
             "vision_tokens": v_tokens,
@@ -214,10 +230,12 @@ class OmniSyncModel(nn.Module):
         vision_tokens: Optional[torch.Tensor] = None,
         audio_tokens: Optional[torch.Tensor] = None,
         labels: Optional[torch.Tensor] = None,
+        valid_seconds: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor], int]:
         """Step 4: 多模态时间对齐并与文本 Embedding 拼接为 LLM 统一输入序列。
 
         序列结构: [Multimodal Tokens (时间交错+TMRoPE), Text Tokens]
+        若提供 valid_seconds [B]，自动将短视频末尾补零帧与静音位置的 attention_mask 严格置 0，确保零失真。
         """
         text_embeds = self.llm.get_input_embeddings()(input_ids)  # [B, L_txt, D_llm]
         bsz = text_embeds.shape[0]
@@ -226,12 +244,16 @@ class OmniSyncModel(nn.Module):
         if vision_tokens is None and audio_tokens is None:
             return text_embeds, attention_mask, labels, 0
 
-        mm_tokens, _ = self.temporal_aligner(vision_tokens=vision_tokens, audio_tokens=audio_tokens)
+        mm_tokens, time_ids = self.temporal_aligner(vision_tokens=vision_tokens, audio_tokens=audio_tokens)
         mm_tokens = mm_tokens.to(dtype=text_embeds.dtype)
         mm_len = mm_tokens.shape[1]
 
         inputs_embeds = torch.cat([mm_tokens, text_embeds], dim=1)  # [B, L_mm + L_txt, D_llm]
-        mm_mask = torch.ones((bsz, mm_len), device=device, dtype=attention_mask.dtype)
+        if valid_seconds is not None:
+            # 仅真实有效秒数位置为 1，补零灰帧/尾部静音位置严格置 0，LLM 注意力完全屏蔽
+            mm_mask = (time_ids < valid_seconds.to(device).unsqueeze(1)).to(dtype=attention_mask.dtype)
+        else:
+            mm_mask = torch.ones((bsz, mm_len), device=device, dtype=attention_mask.dtype)
         merged_mask = torch.cat([mm_mask, attention_mask], dim=1)
 
         merged_labels = None
@@ -250,6 +272,7 @@ class OmniSyncModel(nn.Module):
         pixel_values: Optional[torch.Tensor] = None,
         audio_features: Optional[torch.Tensor] = None,
         num_seconds: Optional[int] = None,
+        valid_seconds: Optional[torch.Tensor] = None,
     ) -> Dict[str, Any]:
         """Step 5 (总管线): 视觉/音频编码 -> Connector 融合 -> 时间对齐与拼接 -> LLM 前向计算。"""
         vision_feats = self.encode_vision(pixel_values) if pixel_values is not None else None
@@ -260,8 +283,9 @@ class OmniSyncModel(nn.Module):
             sec = num_seconds if num_seconds is not None else (vision_feats.shape[1] if vision_feats is not None else 1)
             audio_feats = self.encode_audio(audio_features, num_seconds=sec)
 
+        vs = valid_seconds.to(input_ids.device) if valid_seconds is not None else None
         proj_out = (
-            self.project_and_fuse(vision_feats=vision_feats, audio_feats=audio_feats)
+            self.project_and_fuse(vision_feats=vision_feats, audio_feats=audio_feats, valid_seconds=vs)
             if (vision_feats is not None or audio_feats is not None)
             else {"vision_tokens": None, "audio_tokens": None, "vision_embed": None, "audio_embed": None}
         )
@@ -272,6 +296,7 @@ class OmniSyncModel(nn.Module):
             vision_tokens=proj_out["vision_tokens"],
             audio_tokens=proj_out["audio_tokens"],
             labels=labels,
+            valid_seconds=vs,
         )
 
         llm_out = self.llm(

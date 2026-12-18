@@ -212,6 +212,7 @@ class OmniTrainer:
                 labels = batch["labels"].to(self.device)
                 pixel_values = batch["pixel_values"].to(self.device) if batch["pixel_values"] is not None else None
                 audio_features = batch["audio_features"].to(self.device) if batch["audio_features"] is not None else None
+                valid_seconds = batch["valid_seconds"].to(self.device) if batch.get("valid_seconds") is not None else None
 
                 # 前向计算 + 双目标 Loss
                 amp_dtype = torch.bfloat16 if self.precision == "bf16" else (torch.float16 if self.precision == "fp16" else torch.float32)
@@ -225,6 +226,7 @@ class OmniTrainer:
                         pixel_values=pixel_values,
                         audio_features=audio_features,
                         num_seconds=batch["num_seconds"],
+                        valid_seconds=valid_seconds,
                     )
                     loss_dict = self.criterion(
                         lm_loss=outputs["lm_loss"],

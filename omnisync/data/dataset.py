@@ -154,6 +154,7 @@ class OmniCollator:
                     audio_features[i] = item["audio_features"]
 
         num_seconds = max(item["num_seconds"] for item in batch)
+        valid_seconds = torch.tensor([item["num_seconds"] for item in batch], dtype=torch.long)
 
         return {
             "modality": modality,
@@ -163,4 +164,5 @@ class OmniCollator:
             "pixel_values": pixel_values,
             "audio_features": audio_features,
             "num_seconds": num_seconds,
+            "valid_seconds": valid_seconds,
         }

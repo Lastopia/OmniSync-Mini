@@ -49,6 +49,7 @@ class OmniEvaluator:
             labels = batch["labels"].to(self.device)
             pixel_values = batch["pixel_values"].to(self.device) if batch["pixel_values"] is not None else None
             audio_features = batch["audio_features"].to(self.device) if batch["audio_features"] is not None else None
+            valid_seconds = batch["valid_seconds"].to(self.device) if batch.get("valid_seconds") is not None else None
 
             with torch.amp.autocast(device_type=self.device.type, dtype=amp_dtype, enabled=use_amp):
                 out = self.model(
@@ -58,6 +59,7 @@ class OmniEvaluator:
                     pixel_values=pixel_values,
                     audio_features=audio_features,
                     num_seconds=batch["num_seconds"],
+                    valid_seconds=valid_seconds,
                 )
 
             modality_losses.setdefault(modality, []).append(float(out["lm_loss"].item()))

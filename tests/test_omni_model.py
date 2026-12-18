@@ -115,7 +115,23 @@ def test_omni_model_end_to_end() -> None:
             freeze_llm=True,
         ).to(device=device, dtype=dtype)
 
-        # 1. 音视频 + 文本联合前向与反向传播
+        # 1. 音视频 + 文本联合前向与反向传播（含逐样本 valid_seconds 补帧掩码验证）
+        valid_sec = torch.tensor([num_t, 1], device=device)  # 样本0满3秒，样本1仅1秒有效、后2秒为补帧
+        v_feats = model.encode_vision(pixel_values)
+        a_feats = model.encode_audio(audio_features, num_seconds=num_t)
+        proj = model.project_and_fuse(v_feats, a_feats, valid_seconds=valid_sec)
+        _, merged_mask, _, mm_len = model.align_and_merge_sequence(
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            vision_tokens=proj["vision_tokens"],
+            audio_tokens=proj["audio_tokens"],
+            labels=labels,
+            valid_seconds=valid_sec,
+        )
+        # 样本0前 mm_len 全为1；样本1只有第0秒(mm_len//3)为1，后2秒补帧位置必须严格为0
+        assert int(merged_mask[0, :mm_len].sum().item()) == mm_len
+        assert int(merged_mask[1, :mm_len].sum().item()) == mm_len // num_t
+
         out_av = model(
             input_ids=input_ids,
             attention_mask=attention_mask,
@@ -123,6 +139,7 @@ def test_omni_model_end_to_end() -> None:
             pixel_values=pixel_values,
             audio_features=audio_features,
             num_seconds=num_t,
+            valid_seconds=valid_sec,
         )
         assert out_av["lm_loss"] is not None and not torch.isnan(out_av["lm_loss"])
         assert out_av["vision_embed"].shape == (bsz, 256)
