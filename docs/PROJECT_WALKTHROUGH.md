@@ -47,7 +47,27 @@
 
 ---
 
-## 二、逐模块代码精读（按顺序阅读，彻底吃透细节）
+## 二、数据集选型考量与横向对比（为什么选这三个，而不是其他？）
+
+在有限的个人算力（本地 8GB + Google Colab）下做全模态预训练，**数据选型的核心原则不是“越大越好”，而是：高信噪比 + 三模态互补 + 学术公认度 + 免死链按需拉取**。
+
+### 1. 选型 4 条硬标准
+1. **三模态任务互补**：必须同时涵盖纯视觉语义（`image_text`）、纯听觉事件（`audio_text`）和音画联合时序推理（`av_text`），才能真实复现并验证多模态不均衡问题。
+2. **学术界公认度高**：拒绝玩具数据集，选用顶会与主流多模态大模型公认的开源基准。
+3. **直连真实媒体 + 免整包下载**：避开只给 YouTube 死链或动辄几十 GB 整包 `.zip` 的数据源，优先选择 HuggingFace 免审核、支持流式（`streaming=True`）或单文件按需拉取的数据集。
+4. **人工精标高信噪比**：在千级~万级代理实验（Proxy Experiment）规模下，人工精标句子比百万条爬虫弱监督噪声收敛快得多，消融结论更干净可靠。
+
+### 2. 分模态横向对比（最终选用 vs 备选项）
+
+| 模态 | 最终选用 | 主要备选项 | 为什么淘汰备选项 & 为什么选它？ |
+| :--- | :--- | :--- | :--- |
+| **图文**<br>`image_text` | **`Flickr8k`**<br>(`jxie/flickr8k`) | `LAION / CC3M`<br>`LLaVA-Pretrain`<br>`COCO-Caption` / `Flickr30k` | • **`LAION / CC3M`**：网页爬虫噪声大、死链多，小规模下信噪比低；<br>• **`LLaVA-Pretrain (558K)`**：图片打包体积超 20GB，Colab 拉取解压耗时过长；<br>• **为何选 `Flickr8k`**：每张图自带 5 条人工精标自然场景句子，Parquet 格式免审核支持 `streaming=True` 秒级按需拉取（后续在 A100 扩规模时可无缝切 `COCO-Caption2017` / `LLaVA-Pretrain`）。 |
+| **音文**<br>`audio_text` | **`AudioCaps`**<br>(`OpenSound/AudioCaps`) | `LibriSpeech`<br>`ESC-50`<br>`AudioSet`<br>`Clotho` | • **`LibriSpeech`**：纯人声语音转写（ASR），不含环境/乐器/自然声，偏离通用 Omni 听觉理解；<br>• **`ESC-50`**：只有 50 个单词类别标签，缺少完整自然语言描述，不利于与 LLM 对齐；<br>• **`AudioSet`**：原版仅提供 YouTube ID（大量 404 死链）且为弱标签；<br>• **为何选 `AudioCaps`**：音频自然语言描述最权威基准，真实环境声 + 完整句子描述，HF 直接内置原始音频字节流且支持 `streaming=True`。 |
+| **音视频**<br>`av_text` | **`AVQA`**<br>(`juyil/AVQA-videos`) | `WebVid-10M`<br>`MSR-VTT`<br>`Music-AVQA`<br>`ActivityNet-QA` | • **`WebVid-10M`**：大量素材库视频**无真实同步音轨**，无法验证音画时间对齐；<br>• **`MSR-VTT`**：HF 镜像为超大整包 `.zip` 无法按需只下几百条，且描述偏重纯视觉；<br>• **`Music-AVQA`**：局限于乐器演奏单一垂直领域，场景覆盖面窄；<br>• **为何选 `AVQA`**：专为「必须同时看画面 + 听声音才能答对」设计的经典顶会基准，涵盖日常事件/交通/动物/乐器，且 HF 仓库为独立单文件 `.mp4` 存放（配合仓库文件表预过滤，零 404 按需拉取）。 |
+
+---
+
+## 三、逐模块代码精读（按顺序阅读，彻底吃透细节）
 
 ### 第 1 站：配置与消融开关（`configs/`）
 - **文件**：`configs/local_debug.yaml`、`configs/colab_stage1_align.yaml`
@@ -136,7 +156,7 @@
 
 ---
 
-## 三、本地与 Colab 实操命令速查表
+## 四、本地与 Colab 实操命令速查表
 
 ```powershell
 # 1. 激活本地 research 环境并运行全部 4 套本地 GPU 单元测试（零下载，总计约 1 分钟）
