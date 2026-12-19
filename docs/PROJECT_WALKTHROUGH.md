@@ -63,12 +63,29 @@
 ---
 
 ### 第 2 站：数据管线与动态调度（`omnisync/data/`）
-1. **`av_processor.py` — `AudioVideoProcessor`**
-   - **视觉**：用 `PyAV` 按 `1 FPS` 抽帧，做 SigLIP 标准归一化（`mean=0.5, std=0.5`，像素映射到 `[-1, 1]`）。
-   - **音频**：用 `PyAV` 解码并重采样为 `16kHz` 单声道；补齐/截断到 30 秒，经 `torchaudio.transforms.MelSpectrogram` + 对数动态范围裁剪 + `(log_spec + 4.0) / 4.0`，输出与 OpenAI Whisper 官方严格一致的 `[80, 3000]` 频谱。
-   - **容错**：遇到无音轨视频自动补 1 秒全零静音，避免训练中途崩溃。
+
+> **输入与输出边界**：
+> - **预处理前的输入（“生食材”）**：仅 2 样东西 —— 硬盘里的原始媒体文件（`.mp4` / `.jpg` / `.wav`）+ 元数据标注清单 `train.jsonl`（每行一条 JSON，含 `id`、`modality`、文件路径、`prompt`、`response`；用于绑定监督信号、秒级分桶索引、按需懒加载和解耦多源数据集）。
+> - **数据层最终输出**：不是 JSON，而是可直接送进 GPU 的 **8 键 PyTorch 张量字典**（`modality`、`pixel_values`、`audio_features`、`num_seconds`、`valid_seconds`、`input_ids`、`attention_mask`、`labels`）。
+
+1. **`av_processor.py` — `AudioVideoProcessor`（图/视频/音频统一加工，零重复代码）**
+   - **图片预处理（`[1, 3, H, W]`）**：
+     - 流程：强制 `.convert("RGB")`（防灰度图/4通道 PNG 崩溃）→ **双三次插值（`BICUBIC`）**缩放到 `224×224`（或 `384×384`）→ `ToTensor()` → `(x - 0.5) / 0.5` 归一化到 **`[-1.0, +1.0]`**（严格对齐 SigLIP 预训练分布，绝不做破坏语义的随机裁剪）。
+     - **双三次插值原理与边界**：参考周围 `4×4=16` 个像素用三次多项式算加权（边缘清晰且 PIL 缩小时自带抗锯齿，与 SigLIP 官方一致）；缺点是大幅降采样仍受固定分辨率限制——大厂进一步提上限的演进路线是 **提高分辨率（384） → 动态切块（AnyRes） → 原生动态分辨率（NaViT / Qwen2-VL 2D-RoPE）**。
+   - **视频预处理（`[T, 3, H, W]`）**：
+     - 必须用 `PyAV` 读取每帧精确时间戳 **`pts_sec = frame.pts * stream.time_base`** 按物理秒数 `1 FPS` 抽帧（不能硬写 `idx % 30`，防止 VFR 可变帧率或 60 FPS 视频导致音画时间轴错位），并与音频有效秒数取 `min(v_sec, round(a_sec))` 严格对齐。
+   - **音频预处理（`[80, 3000]` Whisper Log-Mel 声谱图）**：
+     - 流程：`PyAV AudioResampler` 强制重采样为 **单声道 `16kHz`** → 截断/补零对齐到固定 **30 秒**（480,000 采样点）→ `MelSpectrogram(n_fft=400, hop_length=160, n_mels=80)` 截前 `3000` 帧（防止 `center=True` 多出 1 帧）→ `clamp(min=1e-10).log10()`（防 `log(0)=-inf` 炸 NaN）→ 砍掉低于峰值 80dB 的底噪 → `(x + 4.0) / 4.0`。
+   - **双层防线（无音轨视频处理）**：
+     - **离线清洗层（`scripts/download_real_data.py`）**：严格校验 `streams.video` 与 `streams.audio` 均存在，缺失音轨直接物理删除，绝不制造跨模态假正样本（进阶还可过滤全 0 振幅的“伪音轨”）。
+     - **在线运行层（`av_processor.py`）**：万一漏网或 Demo 上传无声录屏，返回 **1 秒全 `0.0` 静音波形（16,000 个 0）** 充当合法占位符，防止下游 4 处连环崩溃（Mel 窗长 `< n_fft` 报错、`min(v_sec, 0)` 把画面切空、Batch 无法堆叠、多卡分布式 `AllReduce` 死锁）。
 2. **`dataset.py` — `OmniDataset` & `OmniCollator`**
-   - **Label Masking（重点）**：在 `tokenize_conversation()` 里，`User: <prompt>\nAssistant: ` 对应的 `labels` 全部填 `-100`，仅在模型回答（Response）位置计算交叉熵 Loss。
+   - **文字预处理与暗坑防护（`tokenize_conversation`）**：
+     - 将 `User: <prompt>\nAssistant: ` 与 `<response><eos>` **分别编码再拼接**（防止 BPE 吞并边界空格导致掩码错位，且必须显式拼 `<eos>` 让模型学会停止生成）；
+     - **Label Masking**：`prompt` 区域和末尾 padding 对应的 `labels` 全部置 **`-100`**，只在 `response` 处算 Loss；训练用右填充（按真实长度填 `labels`，避开 `pad_token == eos_token` 时误屏蔽末尾 `<eos>` 的经典坑）。
+   - **变长视频零失真补帧掩码（`OmniCollator` + `OmniSyncModel`）**：
+     - Batch 内短视频末尾补全 0 灰帧对齐到 `max_T`，同时额外输出逐样本真实秒数向量 **`valid_seconds: [B]`**；
+     - 下游 `OmniSyncModel` 利用 `time_ids < valid_seconds.unsqueeze(1)` 将补帧与尾部静音位置的 `attention_mask` 严格置 **`0`**，并在对比学习池化时按 `valid_seconds` 做掩码均值，确保数学上 100% 屏蔽补帧、零失真！
    - **按模态分桶**：初始化时建立 `self.modality_indices = {"image_text": [...], "audio_text": [...], "av_text": [...]}`。
 3. **`dynamic_sampler.py` — `DynamicModalitySampler`**
    - **同模态组 Batch（Modality-Homogeneous Batching）**：每个 micro-batch 只抽同一模态的样本，杜绝纯图与长视频混批导致的显存空转；通过梯度累积在一次参数更新内融合多模态梯度。
